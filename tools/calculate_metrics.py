@@ -63,37 +63,35 @@ def get_price_at_date(price_data, symbol, date_str, is_crypto=False):
 
     time_series = symbol_data[time_series_key]
 
+    import bisect
+
+    # Cache sorted keys for faster lookup
+    cache_key = f"{time_series_key}_sorted_keys"
+    if cache_key not in symbol_data:
+        symbol_data[cache_key] = sorted(time_series.keys())
+
+    sorted_dates = symbol_data[cache_key]
+
     # For hourly data, try exact timestamp match first
     if 'min' in time_series_key or 'Hourly' in time_series_key:
-        if date_str in time_series:
-            price_str = time_series[date_str].get('4. sell price' if is_crypto else '4. close',
-                                                    time_series[date_str].get('4. close'))
-            return float(price_str) if price_str else None
-
-        # Try to find the closest previous timestamp
-        available_dates = sorted([d for d in time_series.keys() if d <= date_str], reverse=True)
-        if available_dates:
-            closest_date = available_dates[0]
-            price_str = time_series[closest_date].get('4. sell price' if is_crypto else '4. close',
-                                                        time_series[closest_date].get('4. close'))
-            return float(price_str) if price_str else None
+        target_date = date_str
     else:
         # For daily data, extract just the date part
-        date_only = date_str.split(' ')[0]
+        target_date = date_str.split(' ')[0]
 
-        # Try exact match first
-        if date_only in time_series:
-            price_str = time_series[date_only].get('4. sell price' if is_crypto else '4. close',
-                                                     time_series[date_only].get('4. close'))
-            return float(price_str) if price_str else None
+    # Try exact match first
+    if target_date in time_series:
+        price_str = time_series[target_date].get('4. sell price' if is_crypto else '4. close',
+                                                 time_series[target_date].get('4. close'))
+        return float(price_str) if price_str else None
 
-        # Try to find the closest previous date
-        available_dates = sorted([d for d in time_series.keys() if d <= date_only], reverse=True)
-        if available_dates:
-            closest_date = available_dates[0]
-            price_str = time_series[closest_date].get('4. sell price' if is_crypto else '4. close',
-                                                        time_series[closest_date].get('4. close'))
-            return float(price_str) if price_str else None
+    # Try to find the closest previous timestamp using binary search
+    idx = bisect.bisect_right(sorted_dates, target_date)
+    if idx > 0:
+        closest_date = sorted_dates[idx - 1]
+        price_str = time_series[closest_date].get('4. sell price' if is_crypto else '4. close',
+                                                  time_series[closest_date].get('4. close'))
+        return float(price_str) if price_str else None
 
     return None
 
