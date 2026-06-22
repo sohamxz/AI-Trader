@@ -786,6 +786,16 @@ def get_today_init_position(today_date: str, signature: str) -> Dict[str, float]
         for line in f:
             if not line.strip():
                 continue
+
+            # Fast string extraction to avoid json.loads when not needed
+            if '"date":' not in line:
+                continue
+
+            # Quick check to avoid loading lines that are clearly after or on today_date
+            # since we only care about dates < today_date
+            if f'"date": "{today_date}"' in line:
+                continue
+
             try:
                 doc = json.loads(line)
                 record_date = doc.get("date")
@@ -852,6 +862,9 @@ def get_latest_position(today_date: str, signature: str) -> Tuple[Dict[str, floa
         for line in f:
             if not line.strip():
                 continue
+            # Fast string check before expensive json parse
+            if today_date not in line:
+                continue
             try:
                 doc = json.loads(line)
                 if doc.get("date") == today_date:
@@ -875,6 +888,9 @@ def get_latest_position(today_date: str, signature: str) -> Tuple[Dict[str, floa
     with position_file.open("r", encoding="utf-8") as f:
         for line in f:
             if not line.strip():
+                continue
+            # Fast string check before expensive json parse
+            if prev_date not in line:
                 continue
             try:
                 doc = json.loads(line)
