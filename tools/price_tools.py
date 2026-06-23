@@ -8,6 +8,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
+from functools import lru_cache
 
 # 将项目根目录加入 Python 路径，便于从子目录直接运行本文件
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -264,6 +265,41 @@ def _resolve_merged_file_path_for_date(
     return get_merged_file_path(market)
 
 
+
+def _get_all_timestamps(file_path_str: str) -> frozenset:
+    """Cache all available timestamps from a merged JSONL file, invalidating on file modification."""
+    import os
+    mtime = os.path.getmtime(file_path_str) if os.path.exists(file_path_str) else 0
+    return _get_all_timestamps_cached(file_path_str, mtime)
+
+@lru_cache(maxsize=8)
+def _get_all_timestamps_cached(file_path_str: str, mtime: float) -> frozenset:
+    file_path = Path(file_path_str)
+    if not file_path.exists():
+        return frozenset()
+
+    timestamps = set()
+    try:
+        with file_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip(): continue
+                try:
+                    data = json.loads(line)
+                    # For daily data, key might be "Time Series (Daily)"
+                    # For hourly data, key might be "Time Series (60min)"
+                    # We check all keys starting with "Time Series"
+                    for key, value in data.items():
+                        if key.startswith("Time Series") and isinstance(value, dict):
+                            # Store exactly the keys found in the JSON file
+                            timestamps.update(value.keys())
+                            # It's an optimization to break after finding Time Series
+                            break
+                except Exception:
+                    continue
+    except Exception as e:
+        print(f"⚠️  Error reading timestamps: {e}")
+    return frozenset(timestamps)
+
 def is_trading_day(date: str, market: str = "us") -> bool:
     """Check if a given date is a trading day by looking up merged.jsonl.
 
@@ -274,63 +310,18 @@ def is_trading_day(date: str, market: str = "us") -> bool:
     Returns:
         True if the date exists in merged.jsonl (is a trading day), False otherwise
     """
-    # MVP assumption: crypto trades every day, but the date should not be neither in the future nor no any data yet.
-    # if market == "crypto":
-    #     # Parse input date/time and compare real-world time (to the minute).
-    #     # If input has no time part, default to 00:00. Supported formats:
-    #     #   "YYYY-MM-DD", "YYYY-MM-DD HH:MM", "YYYY-MM-DD HH:MM:SS"
-    #     fmt_candidates = ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"]
-    #     input_dt = None
-    #     for fmt in fmt_candidates:
-    #         try:
-    #             input_dt = datetime.strptime(date, fmt)
-    #             break
-    #         except Exception:
-    #             continue
-    #     if input_dt is None:
-    #         # Unable to parse input date -> treat as not a trading day
-    #         return False
-
-    #     # Normalize to minute precision (ignore seconds/microseconds)
-    #     input_dt = input_dt.replace(second=0, microsecond=0)
-    #     now_minute = datetime.now().replace(second=0, microsecond=0)
-
-    #     # If current real-world time is earlier than the requested time, it's future -> return False
-    #     if now_minute < input_dt:
-    #         return False
-    #     return True
-
     merged_file_path = get_merged_file_path(market)
 
     if not merged_file_path.exists():
         print(f"⚠️  Warning: {merged_file_path} not found, cannot validate trading day")
         return False
 
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            # Read first line to check if date exists
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    # Check for daily time series first
-                    time_series = data.get("Time Series (Daily)", {})
-                    if date in time_series:
-                        return True
-
-                    # If no daily data, check for hourly data (e.g., "Time Series (60min)")
-                    for key, value in data.items():
-                        if key.startswith("Time Series") and isinstance(value, dict):
-                            # Check if any hourly timestamp starts with the date
-                            for timestamp in value.keys():
-                                if timestamp.startswith(date):
-                                    return True
-                except json.JSONDecodeError:
-                    continue
-            # If we get here, checked all stocks and date was not found in any
-            return False
-    except Exception as e:
-        print(f"⚠️  Error checking trading day: {e}")
-        return False
+    timestamps = _get_all_timestamps(str(merged_file_path))
+    # Exact match first
+    if date in timestamps:
+        return True
+    # If no exact match and checking a date-only against hourly timestamps
+    return any(ts.startswith(date) for ts in timestamps)
 
 
 def get_all_trading_days(market: str = "us") -> List[str]:
@@ -348,21 +339,10 @@ def get_all_trading_days(market: str = "us") -> List[str]:
         print(f"⚠️  Warning: {merged_file_path} not found")
         return []
 
-    trading_days = set()
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    time_series = data.get("Time Series (Daily)", {})
-                    # Add all dates from this stock's time series
-                    trading_days.update(time_series.keys())
-                except json.JSONDecodeError:
-                    continue
-        return sorted(list(trading_days))
-    except Exception as e:
-        print(f"⚠️  Error reading trading days: {e}")
-        return []
+    timestamps = _get_all_timestamps(str(merged_file_path))
+    # Filter to only keep dates (length 10 like "YYYY-MM-DD") or extract date from hourly
+    trading_days = {ts.split(" ")[0] for ts in timestamps}
+    return sorted(list(trading_days))
 
 
 def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
@@ -471,22 +451,7 @@ def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, marke
             return yesterday_dt.strftime("%Y-%m-%d %H:%M:%S")
     
     # 从 merged.jsonl 读取所有可用的交易时间
-    all_timestamps = set()
-    
-    with merged_file.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                doc = json.loads(line)
-                # 查找所有以 "Time Series" 开头的键
-                for key, value in doc.items():
-                    if key.startswith("Time Series"):
-                        if isinstance(value, dict):
-                            all_timestamps.update(value.keys())
-                        break
-            except Exception:
-                continue
+    all_timestamps = _get_all_timestamps(str(merged_file))
     
     if not all_timestamps:
         # 如果没有找到任何时间戳，根据输入类型回退
