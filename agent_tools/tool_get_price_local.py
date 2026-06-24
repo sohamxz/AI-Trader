@@ -121,7 +121,10 @@ def get_price_local_daily(symbol: str, date: str) -> Dict[str, Any]:
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
     with data_path.open("r", encoding="utf-8") as f:
+        symbol_marker = f'"{symbol}"'
         for line in f:
+            if symbol_marker not in line:
+                continue
             if not line.strip():
                 continue
             doc = json.loads(line)
@@ -187,7 +190,10 @@ def get_price_local_hourly(symbol: str, date: str) -> Dict[str, Any]:
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
     with data_path.open("r", encoding="utf-8") as f:
+        symbol_marker = f'"{symbol}"'
         for line in f:
+            if symbol_marker not in line:
+                continue
             if not line.strip():
                 continue
             doc = json.loads(line)
@@ -243,7 +249,10 @@ def get_price_local_function(symbol: str, date: str, filename: str = "merged.jso
         Dictionary containing symbol, date and ohlcv data.
     """
     try:
-        _validate_date(date)
+        if ' ' in date or 'T' in date:
+            _validate_date_hourly(date)
+        else:
+            _validate_date_daily(date)
     except ValueError as e:
         return {"error": str(e), "symbol": symbol, "date": date}
 
@@ -252,7 +261,10 @@ def get_price_local_function(symbol: str, date: str, filename: str = "merged.jso
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
     with data_path.open("r", encoding="utf-8") as f:
+        symbol_marker = f'"{symbol}"'
         for line in f:
+            if symbol_marker not in line:
+                continue
             if not line.strip():
                 continue
             doc = json.loads(line)
