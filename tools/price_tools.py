@@ -1,3 +1,4 @@
+from functools import lru_cache
 import os
 
 from dotenv import load_dotenv
@@ -264,6 +265,7 @@ def _resolve_merged_file_path_for_date(
     return get_merged_file_path(market)
 
 
+@lru_cache(maxsize=2048)
 def is_trading_day(date: str, market: str = "us") -> bool:
     """Check if a given date is a trading day by looking up merged.jsonl.
 
@@ -333,6 +335,7 @@ def is_trading_day(date: str, market: str = "us") -> bool:
         return False
 
 
+@lru_cache(maxsize=32)
 def get_all_trading_days(market: str = "us") -> List[str]:
     """Get all available trading days from merged.jsonl.
 
@@ -365,6 +368,7 @@ def get_all_trading_days(market: str = "us") -> List[str]:
         return []
 
 
+@lru_cache(maxsize=32)
 def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
     """Get mapping from stock symbols to names.
 
@@ -434,6 +438,7 @@ def format_price_dict_with_names(
     return formatted_dict
 
 
+@lru_cache(maxsize=2048)
 def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, market: str = "us") -> str:
     """
     获取输入日期的上一个交易日或时间点。
@@ -530,21 +535,11 @@ def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, marke
 
 
 
-def get_open_prices(
-    today_date: str, symbols: List[str], merged_path: Optional[str] = None, market: str = "us"
+@lru_cache(maxsize=1024)
+def _get_open_prices_cached(
+    today_date: str, symbols_tuple: Tuple[str, ...], merged_path: Optional[str] = None, market: str = "us"
 ) -> Dict[str, Optional[float]]:
-    """从 data/merged.jsonl 中读取指定日期与标的的开盘价。
-
-    Args:
-        today_date: 日期字符串，格式 YYYY-MM-DD或YYYY-MM-DD HH:MM:SS。
-        symbols: 需要查询的股票代码列表。
-        merged_path: 可选，自定义 merged.jsonl 路径；默认读取项目根目录下 data/merged.jsonl。
-        market: 市场类型，"us" 为美股，"cn" 为A股
-
-    Returns:
-        {symbol_price: open_price 或 None} 的字典；若未找到对应日期或标的，则值为 None。
-    """
-    wanted = set(symbols)
+    wanted = set(symbols_tuple)
     results: Dict[str, Optional[float]] = {}
 
     merged_file = _resolve_merged_file_path_for_date(today_date, market, merged_path)
@@ -585,21 +580,29 @@ def get_open_prices(
     return results
 
 
-def get_yesterday_open_and_close_price(
+def get_open_prices(
     today_date: str, symbols: List[str], merged_path: Optional[str] = None, market: str = "us"
-) -> Tuple[Dict[str, Optional[float]], Dict[str, Optional[float]]]:
-    """从 data/merged.jsonl 中读取指定日期与股票的昨日买入价和卖出价。
+) -> Dict[str, Optional[float]]:
+    """从 data/merged.jsonl 中读取指定日期与标的的开盘价。
 
     Args:
-        today_date: 日期字符串，格式 YYYY-MM-DD，代表今天日期。
+        today_date: 日期字符串，格式 YYYY-MM-DD或YYYY-MM-DD HH:MM:SS。
         symbols: 需要查询的股票代码列表。
         merged_path: 可选，自定义 merged.jsonl 路径；默认读取项目根目录下 data/merged.jsonl。
         market: 市场类型，"us" 为美股，"cn" 为A股
 
     Returns:
-        (买入价字典, 卖出价字典) 的元组；若未找到对应日期或标的，则值为 None。
+        {symbol_price: open_price 或 None} 的字典；若未找到对应日期或标的，则值为 None。
     """
-    wanted = set(symbols)
+    # Wrap symbols in tuple for caching
+    return _get_open_prices_cached(today_date, tuple(symbols), merged_path, market)
+
+
+@lru_cache(maxsize=1024)
+def _get_yesterday_open_and_close_price_cached(
+    today_date: str, symbols_tuple: Tuple[str, ...], merged_path: Optional[str] = None, market: str = "us"
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Optional[float]]]:
+    wanted = set(symbols_tuple)
     buy_results: Dict[str, Optional[float]] = {}
     sell_results: Dict[str, Optional[float]] = {}
 
@@ -646,44 +649,26 @@ def get_yesterday_open_and_close_price(
                     buy_results[f"{sym}_price"] = None
                     sell_results[f"{sym}_price"] = None
             else:
-                # 如果昨日没有数据，尝试向前查找最近的交易日
-                # raise ValueError(f"No data found for {sym} on {yesterday_date}")
-                # print(f"No data found for {sym} on {yesterday_date}")
                 buy_results[f'{sym}_price'] = None
                 sell_results[f'{sym}_price'] = None
-                # today_dt = datetime.strptime(today_date, "%Y-%m-%d")
-                # yesterday_dt = today_dt - timedelta(days=1)
-                # current_date = yesterday_dt
-                # found_data = False
-                
-                # # 最多向前查找5个交易日
-                # for _ in range(5):
-                #     current_date -= timedelta(days=1)
-                #     # 跳过周末
-                #     while current_date.weekday() >= 5:
-                #         current_date -= timedelta(days=1)
-                    
-                #     check_date = current_date.strftime("%Y-%m-%d")
-                #     bar = series.get(check_date)
-                #     if isinstance(bar, dict):
-                #         buy_val = bar.get("1. buy price")
-                #         sell_val = bar.get("4. sell price")
-                        
-                #         try:
-                #             buy_price = float(buy_val) if buy_val is not None else None
-                #             sell_price = float(sell_val) if sell_val is not None else None
-                #             buy_results[f'{sym}_price'] = buy_price
-                #             sell_results[f'{sym}_price'] = sell_price
-                #             found_data = True
-                #             break
-                #         except Exception:
-                #             continue
-                
-                # if not found_data:
-                #     buy_results[f'{sym}_price'] = None
-                #     sell_results[f'{sym}_price'] = None
 
     return buy_results, sell_results
+
+def get_yesterday_open_and_close_price(
+    today_date: str, symbols: List[str], merged_path: Optional[str] = None, market: str = "us"
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Optional[float]]]:
+    """从 data/merged.jsonl 中读取指定日期与股票的昨日买入价和卖出价。
+
+    Args:
+        today_date: 日期字符串，格式 YYYY-MM-DD，代表今天日期。
+        symbols: 需要查询的股票代码列表。
+        merged_path: 可选，自定义 merged.jsonl 路径；默认读取项目根目录下 data/merged.jsonl。
+        market: 市场类型，"us" 为美股，"cn" 为A股
+
+    Returns:
+        (买入价字典, 卖出价字典) 的元组；若未找到对应日期或标的，则值为 None。
+    """
+    return _get_yesterday_open_and_close_price_cached(today_date, tuple(symbols), merged_path, market)
 
 
 def get_yesterday_profit(
