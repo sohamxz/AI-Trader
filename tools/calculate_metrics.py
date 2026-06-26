@@ -247,10 +247,8 @@ def calculate_metrics(portfolio_df, periods_per_year=252, risk_free_rate=0.0):
     avg_loss = np.mean(returns[~winning_periods]) if np.any(~winning_periods) else 0
 
     # Calculate number of trades (excluding no_trade actions)
-    num_trades = 0
-    for i in range(1, len(portfolio_df)):
-        if portfolio_df.iloc[i]['total_value'] != portfolio_df.iloc[i-1]['total_value']:
-            num_trades += 1
+    # ⚡ Bolt: Vectorized numpy array comparison is significantly faster than pandas .iloc loop
+    num_trades = int(np.sum(values[1:] != values[:-1]))
 
     return {
         'CR': cr,
