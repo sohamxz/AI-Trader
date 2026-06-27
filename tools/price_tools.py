@@ -7,6 +7,7 @@ import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+import functools
 from typing import Dict, List, Optional, Tuple, Any
 
 # 将项目根目录加入 Python 路径，便于从子目录直接运行本文件
@@ -300,39 +301,18 @@ def is_trading_day(date: str, market: str = "us") -> bool:
     #         return False
     #     return True
 
-    merged_file_path = get_merged_file_path(market)
+    all_trading_days = get_all_trading_days(market)
 
-    if not merged_file_path.exists():
-        print(f"⚠️  Warning: {merged_file_path} not found, cannot validate trading day")
-        return False
+    # We check if the exact date is in the days (for daily).
+    # For hourly data where timestamps include time, we check if any timestamp starts with the given date.
+    for trading_day in all_trading_days:
+        if trading_day.startswith(date):
+            return True
 
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            # Read first line to check if date exists
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    # Check for daily time series first
-                    time_series = data.get("Time Series (Daily)", {})
-                    if date in time_series:
-                        return True
-
-                    # If no daily data, check for hourly data (e.g., "Time Series (60min)")
-                    for key, value in data.items():
-                        if key.startswith("Time Series") and isinstance(value, dict):
-                            # Check if any hourly timestamp starts with the date
-                            for timestamp in value.keys():
-                                if timestamp.startswith(date):
-                                    return True
-                except json.JSONDecodeError:
-                    continue
-            # If we get here, checked all stocks and date was not found in any
-            return False
-    except Exception as e:
-        print(f"⚠️  Error checking trading day: {e}")
-        return False
+    return False
 
 
+@functools.lru_cache(maxsize=None)
 def get_all_trading_days(market: str = "us") -> List[str]:
     """Get all available trading days from merged.jsonl.
 
@@ -365,6 +345,7 @@ def get_all_trading_days(market: str = "us") -> List[str]:
         return []
 
 
+@functools.lru_cache(maxsize=None)
 def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
     """Get mapping from stock symbols to names.
 
@@ -471,22 +452,7 @@ def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, marke
             return yesterday_dt.strftime("%Y-%m-%d %H:%M:%S")
     
     # 从 merged.jsonl 读取所有可用的交易时间
-    all_timestamps = set()
-    
-    with merged_file.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                doc = json.loads(line)
-                # 查找所有以 "Time Series" 开头的键
-                for key, value in doc.items():
-                    if key.startswith("Time Series"):
-                        if isinstance(value, dict):
-                            all_timestamps.update(value.keys())
-                        break
-            except Exception:
-                continue
+    all_timestamps = set(get_all_trading_days(market))
     
     if not all_timestamps:
         # 如果没有找到任何时间戳，根据输入类型回退
