@@ -1,0 +1,3 @@
+## 2024-06-28 - Cache JSONL File Reads
+**Learning:** The application extensively uses `tools/price_tools.py` to fetch historical stock data during runtime, meaning functions like `get_open_prices`, `get_yesterday_open_and_close_price`, and `get_yesterday_date` were opening and parsing the entire `merged.jsonl` file over and over again. Reading these multi-megabyte JSONL files from disk on every invocation caused major I/O overhead.
+**Action:** Introduced a private helper `_load_merged_data(path)` with `@functools.lru_cache` to cache the parsed JSON objects in-memory. When doing this, verify that any necessary typing (e.g. `Any`) is correctly imported, and clean up workspace scratch scripts after using them to edit files.
