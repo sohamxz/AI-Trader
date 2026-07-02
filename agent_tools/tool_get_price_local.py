@@ -1,3 +1,4 @@
+import functools
 import json
 import os
 import sys
@@ -22,6 +23,43 @@ if project_root not in sys.path:
 
 from tools.general_tools import get_config_value
 
+
+def _freeze(obj):
+    if isinstance(obj, dict):
+        return ("__dict__", tuple((k, _freeze(v)) for k, v in obj.items()))
+    elif isinstance(obj, list):
+        return ("__list__", tuple(_freeze(x) for x in obj))
+    return obj
+
+def _unfreeze(obj):
+    if isinstance(obj, tuple) and len(obj) == 2:
+        if obj[0] == "__dict__":
+            return {k: _unfreeze(v) for k, v in obj[1]}
+        elif obj[0] == "__list__":
+            return [_unfreeze(x) for x in obj[1]]
+    return obj
+
+@functools.lru_cache(maxsize=16)
+def _load_data_file_frozen(data_path_str: str) -> tuple:
+    data_by_symbol = {}
+    with open(data_path_str, "r", encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            doc = json.loads(line)
+            meta = doc.get("Meta Data", {})
+            sym = meta.get("2. Symbol")
+            if sym:
+                data_by_symbol[sym] = doc
+    return _freeze(data_by_symbol)
+
+def _get_doc_for_symbol(data_path: Path, symbol: str) -> Optional[Dict]:
+    frozen_data = _load_data_file_frozen(str(data_path))
+    if frozen_data[0] == "__dict__":
+        for k, v in frozen_data[1]:
+            if k == symbol:
+                return _unfreeze(v)
+    return None
 
 def _workspace_data_path(filename: str, symbol: Optional[str] = None) -> Path:
     """Get data file path based on symbol (auto-detect market type).
@@ -120,50 +158,43 @@ def get_price_local_daily(symbol: str, date: str) -> Dict[str, Any]:
     if not data_path.exists():
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
-    with data_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            doc = json.loads(line)
-            meta = doc.get("Meta Data", {})
-            if meta.get("2. Symbol") != symbol:
-                continue
-            series = doc.get("Time Series (Daily)", {})
-            day = series.get(date)
-            if day is None:
-                sample_dates = sorted(series.keys(), reverse=True)[:5]
-                return {
-                    "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
-                    "symbol": symbol,
-                    "date": date,
-                }
-            if date == get_config_value("TODAY_DATE"):
-                return {
-                    "symbol": symbol,
-                    "date": date,
-                    "ohlcv": {
-                        "open": day.get("1. buy price"),
-                        "high": "You can not get the current high price",
-                        "low": "You can not get the current low price", 
-                        "close": "You can not get the next close price",
-                        "volume": "You can not get the current volume",
-                    },
-                }
-            else:
-                return {
-                    "symbol": symbol,
-                    "date": date,
-                    "ohlcv": {
-                        "open": day.get("1. buy price"),
-                        "high": day.get("2. high"),
-                        "low": day.get("3. low"), 
-                        "close": day.get("4. sell price"),
-                        "volume": day.get("5. volume"),
-                    },
-                }
+    doc = _get_doc_for_symbol(data_path, symbol)
+    if not doc:
+        return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
 
-
-    return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
+    series = doc.get("Time Series (Daily)", {})
+    day = series.get(date)
+    if day is None:
+        sample_dates = sorted(series.keys(), reverse=True)[:5]
+        return {
+            "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
+            "symbol": symbol,
+            "date": date,
+        }
+    if date == get_config_value("TODAY_DATE"):
+        return {
+            "symbol": symbol,
+            "date": date,
+            "ohlcv": {
+                "open": day.get("1. buy price"),
+                "high": "You can not get the current high price",
+                "low": "You can not get the current low price",
+                "close": "You can not get the next close price",
+                "volume": "You can not get the current volume",
+            },
+        }
+    else:
+        return {
+            "symbol": symbol,
+            "date": date,
+            "ohlcv": {
+                "open": day.get("1. buy price"),
+                "high": day.get("2. high"),
+                "low": day.get("3. low"),
+                "close": day.get("4. sell price"),
+                "volume": day.get("5. volume"),
+            },
+        }
 
 
 def get_price_local_hourly(symbol: str, date: str) -> Dict[str, Any]:
@@ -186,49 +217,43 @@ def get_price_local_hourly(symbol: str, date: str) -> Dict[str, Any]:
     if not data_path.exists():
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
-    with data_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            doc = json.loads(line)
-            meta = doc.get("Meta Data", {})
-            if meta.get("2. Symbol") != symbol:
-                continue
-            series = doc.get("Time Series (60min)", {})
-            day = series.get(date)
-            if day is None:
-                sample_dates = sorted(series.keys(), reverse=True)[:5]
-                return {
-                    "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
-                    "symbol": symbol,
-                    "date": date
-                }
-            if date == get_config_value("TODAY_DATE"):
-                return {
-                    "symbol": symbol,
-                    "date": date,
-                    "ohlcv": {
-                        "open": day.get("1. buy price"),
-                        "high": "You can not get the current high price",
-                        "low": "You can not get the current low price", 
-                        "close": "You can not get the next close price",
-                        "volume": "You can not get the current volume",
-                    },
-                }
-            else:
-                return {
-                    "symbol": symbol,
-                    "date": date,
-                    "ohlcv": {
-                        "open": day.get("1. buy price"),
-                        "high": day.get("2. high"),
-                        "low": day.get("3. low"), 
-                        "close": day.get("4. sell price"),
-                        "volume": day.get("5. volume"),
-                    },
-                }
+    doc = _get_doc_for_symbol(data_path, symbol)
+    if not doc:
+        return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
 
-    return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
+    series = doc.get("Time Series (60min)", {})
+    day = series.get(date)
+    if day is None:
+        sample_dates = sorted(series.keys(), reverse=True)[:5]
+        return {
+            "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
+            "symbol": symbol,
+            "date": date
+        }
+    if date == get_config_value("TODAY_DATE"):
+        return {
+            "symbol": symbol,
+            "date": date,
+            "ohlcv": {
+                "open": day.get("1. buy price"),
+                "high": "You can not get the current high price",
+                "low": "You can not get the current low price",
+                "close": "You can not get the next close price",
+                "volume": "You can not get the current volume",
+            },
+        }
+    else:
+        return {
+            "symbol": symbol,
+            "date": date,
+            "ohlcv": {
+                "open": day.get("1. buy price"),
+                "high": day.get("2. high"),
+                "low": day.get("3. low"),
+                "close": day.get("4. sell price"),
+                "volume": day.get("5. volume"),
+            },
+        }
 
 
 def get_price_local_function(symbol: str, date: str, filename: str = "merged.jsonl") -> Dict[str, Any]:
@@ -251,36 +276,30 @@ def get_price_local_function(symbol: str, date: str, filename: str = "merged.jso
     if not data_path.exists():
         return {"error": f"Data file not found: {data_path}", "symbol": symbol, "date": date}
 
-    with data_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            doc = json.loads(line)
-            meta = doc.get("Meta Data", {})
-            if meta.get("2. Symbol") != symbol:
-                continue
-            series = doc.get("Time Series (Daily)", {})
-            day = series.get(date)
-            if day is None:
-                sample_dates = sorted(series.keys(), reverse=True)[:5]
-                return {
-                    "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
-                    "symbol": symbol,
-                    "date": date,
-                }
-            return {
-                "symbol": symbol,
-                "date": date,
-                "ohlcv": {
-                    "buy price": day.get("1. buy price"),
-                    "high": day.get("2. high"),
-                    "low": day.get("3. low"),
-                    "sell price": day.get("4. sell price"),
-                    "volume": day.get("5. volume"),
-                },
-            }
+    doc = _get_doc_for_symbol(data_path, symbol)
+    if not doc:
+        return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
 
-    return {"error": f"No records found for stock {symbol} in local data", "symbol": symbol, "date": date}
+    series = doc.get("Time Series (Daily)", {})
+    day = series.get(date)
+    if day is None:
+        sample_dates = sorted(series.keys(), reverse=True)[:5]
+        return {
+            "error": f"Data not found for date {date}. Please verify the date exists in data. Sample available dates: {sample_dates}",
+            "symbol": symbol,
+            "date": date,
+        }
+    return {
+        "symbol": symbol,
+        "date": date,
+        "ohlcv": {
+            "buy price": day.get("1. buy price"),
+            "high": day.get("2. high"),
+            "low": day.get("3. low"),
+            "sell price": day.get("4. sell price"),
+            "volume": day.get("5. volume"),
+        },
+    }
 
 
 if __name__ == "__main__":
