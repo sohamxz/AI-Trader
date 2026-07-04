@@ -1,0 +1,3 @@
+## 2024-07-04 - JSONL I/O Bottleneck in Price Lookups
+**Learning:** Historical data in `merged.jsonl` files (often >2MB) are read line-by-line and parsed as JSON repeatedly in `price_tools.py` during stock price lookups. Since the queries often use a `List` of symbols which isn't hashable, applying simple `lru_cache` fails.
+**Action:** When caching functions that accept mutable arguments (like lists), create a private cached helper function that accepts a `Tuple` (which is hashable) and returns an immutable type (`Tuple`). Then use a public wrapper function that converts the input to a tuple, calls the cached helper, and converts the result back to a mutable type (like `Dict`) to preserve the API contract without cache pollution.
