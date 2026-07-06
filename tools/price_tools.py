@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 load_dotenv()
 import json
 import sys
+import functools
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
@@ -245,6 +246,92 @@ def get_merged_file_path(market: str = "us") -> Path:
     else:
         return base_dir / "data" / "merged.jsonl"
 
+
+@functools.lru_cache(maxsize=4)
+def _get_merged_data_cache(file_path: str) -> tuple:
+    '''
+    Reads and caches data from merged.jsonl to avoid repeated disk I/O.
+    Returns immutable tuples to prevent cache pollution.
+    Returns: (trading_days_tuple, name_map_tuple, all_timestamps_tuple, prices_by_date_tuple)
+    '''
+    path = Path(file_path)
+    if not path.exists():
+        return (tuple(), tuple(), tuple(), tuple())
+
+    trading_days = set()
+    name_map = {}
+    all_timestamps = set()
+    # Format: {date: {symbol: (buy_price, sell_price, open_price)}}
+    prices_by_date = {}
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    data = json.loads(line.strip())
+                except Exception:
+                    continue
+
+                meta = data.get("Meta Data", {}) if isinstance(data, dict) else {}
+                sym = meta.get("2. Symbol")
+                name = meta.get("2.1. Name", "")
+                if sym and name:
+                    name_map[sym] = name
+
+                # Find time series
+                time_series = data.get("Time Series (Daily)", {})
+                if not time_series:
+                    for key, value in data.items():
+                        if key.startswith("Time Series") and isinstance(value, dict):
+                            time_series = value
+                            break
+
+                if not isinstance(time_series, dict):
+                    continue
+
+                for ts, bar in time_series.items():
+                    all_timestamps.add(ts)
+                    if "Time Series (Daily)" in data:
+                        trading_days.add(ts)
+
+                    if sym and isinstance(bar, dict):
+                        buy_val = bar.get("1. buy price")
+                        sell_val = bar.get("4. sell price")
+                        # Some logic checks "1. buy price" for both buy and open
+
+                        try:
+                            buy_price = float(buy_val) if buy_val is not None else None
+                        except Exception:
+                            buy_price = None
+
+                        try:
+                            sell_price = float(sell_val) if sell_val is not None else None
+                        except Exception:
+                            sell_price = None
+
+                        if ts not in prices_by_date:
+                            prices_by_date[ts] = {}
+                        prices_by_date[ts][sym] = (buy_price, sell_price)
+    except Exception as e:
+        print(f"⚠️  Error reading cache data: {e}")
+        pass
+
+    # Convert to immutable tuples
+    trading_days_tuple = tuple(sorted(list(trading_days)))
+    name_map_tuple = tuple(sorted(name_map.items()))
+    all_timestamps_tuple = tuple(sorted(list(all_timestamps)))
+
+    # prices_by_date_tuple: tuple of (date, tuple of (symbol, buy_price, sell_price))
+    prices_by_date_list = []
+    for ts, sym_data in sorted(prices_by_date.items()):
+        sym_data_tuple = tuple(sorted(sym_data.items()))
+        prices_by_date_list.append((ts, sym_data_tuple))
+    prices_by_date_tuple = tuple(prices_by_date_list)
+
+    return (trading_days_tuple, name_map_tuple, all_timestamps_tuple, prices_by_date_tuple)
+
 def _resolve_merged_file_path_for_date(
     today_date: Optional[str], market: str, merged_path: Optional[str] = None
 ) -> Path:
@@ -306,31 +393,11 @@ def is_trading_day(date: str, market: str = "us") -> bool:
         print(f"⚠️  Warning: {merged_file_path} not found, cannot validate trading day")
         return False
 
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            # Read first line to check if date exists
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    # Check for daily time series first
-                    time_series = data.get("Time Series (Daily)", {})
-                    if date in time_series:
-                        return True
-
-                    # If no daily data, check for hourly data (e.g., "Time Series (60min)")
-                    for key, value in data.items():
-                        if key.startswith("Time Series") and isinstance(value, dict):
-                            # Check if any hourly timestamp starts with the date
-                            for timestamp in value.keys():
-                                if timestamp.startswith(date):
-                                    return True
-                except json.JSONDecodeError:
-                    continue
-            # If we get here, checked all stocks and date was not found in any
-            return False
-    except Exception as e:
-        print(f"⚠️  Error checking trading day: {e}")
-        return False
+    _, _, all_timestamps, _ = _get_merged_data_cache(str(merged_file_path))
+    for ts in all_timestamps:
+        if ts.startswith(date):
+            return True
+    return False
 
 
 def get_all_trading_days(market: str = "us") -> List[str]:
@@ -348,21 +415,8 @@ def get_all_trading_days(market: str = "us") -> List[str]:
         print(f"⚠️  Warning: {merged_file_path} not found")
         return []
 
-    trading_days = set()
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    time_series = data.get("Time Series (Daily)", {})
-                    # Add all dates from this stock's time series
-                    trading_days.update(time_series.keys())
-                except json.JSONDecodeError:
-                    continue
-        return sorted(list(trading_days))
-    except Exception as e:
-        print(f"⚠️  Error reading trading days: {e}")
-        return []
+    trading_days, _, _, _ = _get_merged_data_cache(str(merged_file_path))
+    return list(trading_days)
 
 
 def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
@@ -379,23 +433,8 @@ def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
     if not merged_file_path.exists():
         return {}
 
-    name_map = {}
-    try:
-        with open(merged_file_path, "r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    data = json.loads(line.strip())
-                    meta = data.get("Meta Data", {})
-                    symbol = meta.get("2. Symbol")
-                    name = meta.get("2.1. Name", "")
-                    if symbol and name:
-                        name_map[symbol] = name
-                except json.JSONDecodeError:
-                    continue
-        return name_map
-    except Exception as e:
-        print(f"⚠️  Error reading stock names: {e}")
-        return {}
+    _, name_map_tuple, _, _ = _get_merged_data_cache(str(merged_file_path))
+    return dict(name_map_tuple)
 
 
 def format_price_dict_with_names(
@@ -471,22 +510,8 @@ def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, marke
             return yesterday_dt.strftime("%Y-%m-%d %H:%M:%S")
     
     # 从 merged.jsonl 读取所有可用的交易时间
-    all_timestamps = set()
-    
-    with merged_file.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                doc = json.loads(line)
-                # 查找所有以 "Time Series" 开头的键
-                for key, value in doc.items():
-                    if key.startswith("Time Series"):
-                        if isinstance(value, dict):
-                            all_timestamps.update(value.keys())
-                        break
-            except Exception:
-                continue
+    _, _, all_timestamps_tuple, _ = _get_merged_data_cache(str(merged_file))
+    all_timestamps = set(all_timestamps_tuple)
     
     if not all_timestamps:
         # 如果没有找到任何时间戳，根据输入类型回退
@@ -552,35 +577,21 @@ def get_open_prices(
     if not merged_file.exists():
         return results
 
-    with merged_file.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                doc = json.loads(line)
-            except Exception:
-                continue
-            meta = doc.get("Meta Data", {}) if isinstance(doc, dict) else {}
-            sym = meta.get("2. Symbol")
-            if sym not in wanted:
-                continue
-            # 查找所有以 "Time Series" 开头的键
-            series = None
-            for key, value in doc.items():
-                if key.startswith("Time Series"):
-                    series = value
-                    break
-            if not isinstance(series, dict):
-                continue
-            bar = series.get(today_date)
-            
-            if isinstance(bar, dict):
-                open_val = bar.get("1. buy price")
-                
-                try:
-                    results[f"{sym}_price"] = float(open_val) if open_val is not None else None
-                except Exception:
-                    results[f"{sym}_price"] = None
+    _, _, _, prices_by_date = _get_merged_data_cache(str(merged_file))
+
+    # prices_by_date is a tuple of (date, ((symbol, buy, sell), ...))
+    prices_dict = dict(prices_by_date)
+
+    if today_date in prices_dict:
+        today_prices = dict(prices_dict[today_date])
+        for sym in wanted:
+            if sym in today_prices:
+                buy_price, sell_price = today_prices[sym]
+                results[f"{sym}_price"] = buy_price
+            else:
+                pass # Already handled by returning empty if not found, or None if needed
+                # To match original behavior where missing sym isn't added unless found:
+
 
     return results
 
@@ -610,47 +621,23 @@ def get_yesterday_open_and_close_price(
 
     yesterday_date = get_yesterday_date(today_date, merged_path=merged_path, market=market)
 
-    with merged_file.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                doc = json.loads(line)
-            except Exception:
-                continue
-            meta = doc.get("Meta Data", {}) if isinstance(doc, dict) else {}
-            sym = meta.get("2. Symbol")
-            if sym not in wanted:
-                continue
-            # 查找所有以 "Time Series" 开头的键
-            series = None
-            for key, value in doc.items():
-                if key.startswith("Time Series"):
-                    series = value
-                    break
-            if not isinstance(series, dict):
-                continue
+    _, _, _, prices_by_date = _get_merged_data_cache(str(merged_file))
+    prices_dict = dict(prices_by_date)
 
-            # 尝试获取昨日买入价和卖出价
-            bar = series.get(yesterday_date)
-            if isinstance(bar, dict):
-                buy_val = bar.get("1. buy price")  # 买入价字段
-                sell_val = bar.get("4. sell price")  # 卖出价字段
-
-                try:
-                    buy_price = float(buy_val) if buy_val is not None else None
-                    sell_price = float(sell_val) if sell_val is not None else None
-                    buy_results[f"{sym}_price"] = buy_price
-                    sell_results[f"{sym}_price"] = sell_price
-                except Exception:
-                    buy_results[f"{sym}_price"] = None
-                    sell_results[f"{sym}_price"] = None
+    if yesterday_date in prices_dict:
+        yesterday_prices = dict(prices_dict[yesterday_date])
+        for sym in wanted:
+            if sym in yesterday_prices:
+                buy_price, sell_price = yesterday_prices[sym]
+                buy_results[f"{sym}_price"] = buy_price
+                sell_results[f"{sym}_price"] = sell_price
             else:
-                # 如果昨日没有数据，尝试向前查找最近的交易日
-                # raise ValueError(f"No data found for {sym} on {yesterday_date}")
-                # print(f"No data found for {sym} on {yesterday_date}")
                 buy_results[f'{sym}_price'] = None
                 sell_results[f'{sym}_price'] = None
+    else:
+        for sym in wanted:
+            buy_results[f'{sym}_price'] = None
+            sell_results[f'{sym}_price'] = None
                 # today_dt = datetime.strptime(today_date, "%Y-%m-%d")
                 # yesterday_dt = today_dt - timedelta(days=1)
                 # current_date = yesterday_dt
