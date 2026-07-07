@@ -1,0 +1,3 @@
+## 2025-10-31 - [Cache merged.jsonl Parsing in Price Tools]
+**Learning:** Historical market data stored in large JSONL files (like `merged.jsonl`) causes massive disk I/O and JSON parsing overhead when repeatedly read by utility functions (`is_trading_day`, `get_all_trading_days`, `get_stock_name_mapping`, `get_yesterday_date`).
+**Action:** Always wrap these utility functions with `@functools.lru_cache(maxsize=128)`. When a function returns mutable types (`list` or `dict`), use an internal cached function returning immutable types (`tuple`) to prevent cache pollution, and have the public function unwrap the result into mutable types.

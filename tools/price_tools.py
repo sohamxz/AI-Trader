@@ -7,6 +7,7 @@ import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+import functools
 from typing import Dict, List, Optional, Tuple, Any
 
 # 将项目根目录加入 Python 路径，便于从子目录直接运行本文件
@@ -264,6 +265,7 @@ def _resolve_merged_file_path_for_date(
     return get_merged_file_path(market)
 
 
+@functools.lru_cache(maxsize=128)
 def is_trading_day(date: str, market: str = "us") -> bool:
     """Check if a given date is a trading day by looking up merged.jsonl.
 
@@ -333,20 +335,13 @@ def is_trading_day(date: str, market: str = "us") -> bool:
         return False
 
 
-def get_all_trading_days(market: str = "us") -> List[str]:
-    """Get all available trading days from merged.jsonl.
-
-    Args:
-        market: Market type ("us" or "cn")
-
-    Returns:
-        Sorted list of trading dates in "YYYY-MM-DD" format
-    """
+@functools.lru_cache(maxsize=128)
+def _get_all_trading_days_cached(market: str = "us") -> Tuple[str, ...]:
     merged_file_path = get_merged_file_path(market)
 
     if not merged_file_path.exists():
         print(f"⚠️  Warning: {merged_file_path} not found")
-        return []
+        return tuple()
 
     trading_days = set()
     try:
@@ -359,25 +354,31 @@ def get_all_trading_days(market: str = "us") -> List[str]:
                     trading_days.update(time_series.keys())
                 except json.JSONDecodeError:
                     continue
-        return sorted(list(trading_days))
+        return tuple(sorted(list(trading_days)))
     except Exception as e:
         print(f"⚠️  Error reading trading days: {e}")
-        return []
+        return tuple()
 
+def get_all_trading_days(market: str = "us") -> List[str]:
+    """Get all available trading days from merged.jsonl.
 
-def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
-    """Get mapping from stock symbols to names.
+    (Optimized: cached reading from merged.jsonl)
 
     Args:
         market: Market type ("us" or "cn")
 
     Returns:
-        Dictionary mapping symbols to names, e.g. {"600519.SH": "贵州茅台"}
+        Sorted list of trading dates in "YYYY-MM-DD" format
     """
+    return list(_get_all_trading_days_cached(market))
+
+
+@functools.lru_cache(maxsize=128)
+def _get_stock_name_mapping_cached(market: str = "us") -> Tuple[Tuple[str, str], ...]:
     merged_file_path = get_merged_file_path(market)
 
     if not merged_file_path.exists():
-        return {}
+        return tuple()
 
     name_map = {}
     try:
@@ -392,10 +393,23 @@ def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
                         name_map[symbol] = name
                 except json.JSONDecodeError:
                     continue
-        return name_map
+        return tuple(name_map.items())
     except Exception as e:
         print(f"⚠️  Error reading stock names: {e}")
-        return {}
+        return tuple()
+
+def get_stock_name_mapping(market: str = "us") -> Dict[str, str]:
+    """Get mapping from stock symbols to names.
+
+    (Optimized: cached reading from merged.jsonl)
+
+    Args:
+        market: Market type ("us" or "cn")
+
+    Returns:
+        Dictionary mapping symbols to names, e.g. {"600519.SH": "贵州茅台"}
+    """
+    return dict(_get_stock_name_mapping_cached(market))
 
 
 def format_price_dict_with_names(
@@ -434,9 +448,11 @@ def format_price_dict_with_names(
     return formatted_dict
 
 
+@functools.lru_cache(maxsize=128)
 def get_yesterday_date(today_date: str, merged_path: Optional[str] = None, market: str = "us") -> str:
     """
     获取输入日期的上一个交易日或时间点。
+    (Optimized: cached reading from merged.jsonl)
     从 merged.jsonl 读取所有可用的交易时间，然后找到 today_date 的上一个时间。
     
     Args:
